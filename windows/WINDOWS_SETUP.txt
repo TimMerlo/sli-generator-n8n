@@ -1,0 +1,92 @@
+SLI GENERATOR - WINDOWS 10 SETUP
+================================
+
+About 30 minutes the first time. You need internet access.
+Ask your IT department first whether you may install software
+and run a local program on your work computer.
+
+
+STEP 1. Copy the folder to the Windows computer
+-----------------------------------------------
+Unzip SLI_Generator_package.zip (or copy the SLI_Generator folder)
+to:   C:\SLI_Generator
+Avoid OneDrive / synced folders and folder names with spaces.
+(Any other place also works - paths are detected automatically.)
+
+
+STEP 2. Install Node.js 24
+--------------------------
+Option A - you have admin rights:
+   On nodejs.org download "Node.js 24 LTS" Windows Installer (.msi)
+   and install it with the default settings.
+
+Option B - no admin rights:
+   1. On nodejs.org > Download choose Node.js 24 LTS,
+      "Windows Binary (.zip)", x64.
+   2. In File Explorer type  %USERPROFILE%  in the address bar, Enter.
+   3. Create a folder named  .local
+      (if Windows refuses the name, type  .local.  with a dot at the end).
+   4. Extract the zip into .local and rename the extracted folder to
+      node  so that this file exists:  %USERPROFILE%\.local\node\node.exe
+
+
+STEP 3. Install n8n and load the workflows
+------------------------------------------
+Double-click  windows\install_n8n.bat  and wait 5-15 minutes.
+It installs n8n (no admin rights needed) and loads both workflows:
+"SLI Generator" and "Setup: load HS codes".
+- "Windows protected your PC": More info > Run anyway.
+- Error SELF_SIGNED_CERT_IN_CHAIN = the company network inspects HTTPS.
+  The scripts already tell Node to trust the Windows certificate store
+  (--use-system-ca). If it still fails, ask IT for the company root
+  certificate (.cer/.pem) - do NOT turn off SSL checks.
+- If it fails (often a company proxy or firewall): copy the error
+  and send it to Claude, or ask IT.
+
+
+STEP 4. Start n8n and create your account
+-----------------------------------------
+1. Double-click  start_n8n.bat  (in C:\SLI_Generator).
+   Keep the black window open while you work. Ctrl+C stops n8n.
+2. Wait until it shows  "Editor is now accessible via"
+3. Open  http://localhost:5678  in Edge or Chrome.
+4. Create the owner account (only on this computer; can be the same
+   email as on your Mac). Close the "n8n Assistant" window with X,
+   or click "Turn off for this instance".
+
+
+STEP 5. Load your HS codes (once)
+---------------------------------
+1. Overview > Workflows > "Setup: load HS codes (safe to run again)"
+2. Click  "Execute workflow".
+3. Check: Overview > Data tables > "HS codes" shows your part numbers.
+   Running it again later is safe: it only adds missing part numbers.
+
+
+STEP 6. Test
+------------
+1. Open  http://localhost:5678/form/sli  (bookmark it: Ctrl+D)
+2. Upload an order file (.xls / .xlsx), pick the employee, Submit.
+3. New part numbers: a 2nd page asks Description of goods + HS code
+   (only once per part number).
+4. The SLI downloads, and a copy is saved in  C:\SLI_Generator\output
+
+
+EVERY DAY
+---------
+Double-click start_n8n.bat > open http://localhost:5678/form/sli
+Close the black window when you finish.
+
+
+PROBLEMS
+--------
+"Access to the file is not allowed" / file not found:
+   Start n8n ONLY with start_n8n.bat (it tells n8n where the folder is).
+   Keep stock BD.xlsx, SLI_template.docx and output in the folder,
+   and do not rename them.
+"n8n is not installed yet":   do step 3.
+"Port 5678 is already in use": n8n already runs in another window.
+You moved the folder: just start start_n8n.bat from the new place.
+Mac and Windows each have their OWN HS codes table. To copy the
+Mac codes again: on the Mac run n8n/export_hs_codes.command, copy
+n8n/hs_codes.csv to the same place on Windows, repeat step 5.

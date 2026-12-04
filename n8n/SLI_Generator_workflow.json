@@ -1,0 +1,837 @@
+{
+  "name": "SLI Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "SLI Generator",
+        "formDescription": "Upload the order file (.xls / .xlsx), pick who is on shift and whether the shipment is dangerous goods. The filled SLI .docx downloads automatically.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Order file",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".xls,.xlsx",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Employee",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "J.DOE"
+                  },
+                  {
+                    "option": "A.SMITH"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Dangerous goods (DG)",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "No"
+                  },
+                  {
+                    "option": "Yes"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "path": "sli",
+          "appendAttribution": false
+        }
+      },
+      "id": "8b926a49-90af-40fb-b036-84009ace352c",
+      "name": "SLI Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "7e5e7491-2e10-4dca-8e98-da16f250c5ae"
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "binaryPropertyName": "Order_file",
+        "options": {
+          "headerRow": false,
+          "includeEmptyCells": true
+        }
+      },
+      "id": "b66227fc-a3a9-4d04-85e9-bc6d1f57d6dc",
+      "name": "Read order sheet",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the order sheet (rows as arrays) into SLI fields\nconst rows = $input.all().map(i => (i.json.row || []).map(v => v === null || v === undefined ? '' : String(v).trim()));\n\nfunction find(label) {\n  const l = label.toLowerCase();\n  for (let r = 0; r < rows.length; r++)\n    for (let c = 0; c < rows[r].length; c++)\n      if (rows[r][c].toLowerCase().startsWith(l)) return [r, c];\n  return null;\n}\n// Lines in the value column next to `label`, until another label appears in the label column\nfunction block(label) {\n  const p = find(label);\n  if (!p) return [];\n  const [r, c] = p;\n  let col = c + 1;\n  while (col < rows[r].length && !rows[r][col]) col++;\n  const out = [];\n  for (let rr = r; rr < rows.length; rr++) {\n    if (rr > r && rows[rr][c]) break;\n    const v = rows[rr][col] || '';\n    if (v) out.push(/^handling information/i.test(v) ? 'Handling Information:' : v);\n  }\n  return out;\n}\n\nlet orderRef = '';\nconst p = find('Sifarişin №');\nif (p) orderRef = rows[p[0]].slice(p[1] + 1).find(v => v) || '';\nif (!orderRef) {\n  for (const row of rows) { const v = row.find(x => /^[A-Z]{2,6}\\//.test(x)); if (v) { orderRef = v; break; } }\n}\nif (!orderRef) throw new Error('Order number (Sifarişin №-si) not found in the order file');\n\n// Item table: header row that contains \"P/N\"\nconst items = [];\nlet cols_qty = -1;\nconst h = find('P/N');\nif (h) {\n  const headers = rows[h[0]].map(x => x.replace(/\\n/g, ' ').trim().toLowerCase());\n  const idx = (...names) => headers.findIndex(x => names.some(n => x.startsWith(n.toLowerCase())));\n  const cols = {\n    num: idx('#'), name: idx('Adı'), pn: idx('P/N'), sn: idx('S/N'), ac: idx('H/G', 'HG'), qty: idx('Miq', 'Mig'),\n    price: idx('Qiymət'), maker: idx('İSTEHSALÇI'), pack: idx('QABLAŞDIRMA'),\n    date: idx('İstehsal Tarixi'), origin: idx('Mənşə'),\n  };\n  cols_qty = cols.qty;\n  for (const row of rows.slice(h[0] + 1)) {\n    const pn = cols.pn >= 0 ? row[cols.pn] : '';\n    if (!pn || (cols.num >= 0 && !/^\\d+$/.test(row[cols.num]))) break;\n    const it = {};\n    for (const [k, i] of Object.entries(cols)) it[k] = i >= 0 ? (row[i] || '') : '';\n    items.push(it);\n  }\n}\n\n// Boxes (Miq column): one Miq cell = one group of rows. When several rows share a merged Miq cell,\n// the number is in the group's first row only. Miq = number of boxes for the group, so the SLI lists\n// only that many items of the group (1 box each); if there are more boxes than rows, the last row gets the rest.\nlet listed = items.map(it => ({ ...it, boxes: it.qty }));\nif (cols_qty >= 0 && items.length && items[0].qty) {\n  listed = [];\n  for (let i = 0; i < items.length; ) {\n    let j = i + 1;\n    while (j < items.length && !items[j].qty) j++;\n    const group = items.slice(i, j);\n    const n = parseInt(String(items[i].qty).replace(/\\s/g, ''), 10);\n    const boxes = n > 0 ? n : group.length;\n    const take = group.slice(0, Math.min(boxes, group.length));\n    take.forEach((it, k) => listed.push({ ...it, boxes: String(k === take.length - 1 ? boxes - (take.length - 1) : 1) }));\n    i = j;\n  }\n}\n\n// TIRES exception: all tire rows (name \"ŞİN\" / tire) become ONE line \"TIRES\" with the total number of tires.\n// The form then asks for the description + HS code only once, and the SLI shows e.g. \"... TIRES (36 PCS) - 4011.30.0010\".\nconst isTire = it => /^(SIN|TIRE|TYRE)S?$/.test(String(it.name || '').normalize('NFD').replace(/[\\u0300-\\u0371]/g, '').toUpperCase().trim());\nconst tireRows = items.filter(isTire);\nif (tireRows.length) {\n  const tireBoxes = listed.filter(isTire).reduce((s, it) => s + (parseInt(it.boxes, 10) || 1), 0) || 1;\n  const pns = [...new Set(tireRows.map(it => it.pn))];\n  const tire = { ...tireRows[0], pn: 'TIRES', sn: '', tire_count: tireRows.length, tire_pns: pns, boxes: String(tireBoxes) };\n  const first = listed.findIndex(isTire);\n  const rest = listed.filter(it => !isTire(it));\n  rest.splice(first < 0 ? rest.length : Math.min(first, rest.length), 0, tire);\n  listed = rest;\n}\n\nconst EMPLOYEES = { 'A.SMITH': 'XX0000002', 'J.DOE': 'XX0000001' };\nconst emp = $('SLI Form').first().json['Employee'] || 'J.DOE';\n\nreturn [{ json: {\n  order_ref: orderRef,\n  shipper: block('Göndərən'),\n  consignee: block('Alıcı'),\n  items: listed,\n  all_items_count: items.length,\n  dg: /^yes/i.test(String($('SLI Form').first().json['Dangerous goods (DG)'] || '')),\n  emp_name: emp,\n  emp_id: EMPLOYEES[emp] || '',\n} }];"
+      },
+      "id": "008e31ad-c644-4564-b3eb-9dd2a46e35dd",
+      "name": "Parse order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ $env.SLI_FOLDER }}/stock BD.xlsx",
+        "options": {}
+      },
+      "id": "b03ae86e-2e89-4f69-baf8-c3300a465937",
+      "name": "Read stock BD",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "headerRow": false,
+          "includeEmptyCells": true
+        }
+      },
+      "id": "459650c0-6329-45b1-96de-72ee2341aa76",
+      "name": "Extract stock BD",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find the order number in stock BD (the file in the SLI folder): column A = AWB, B = order ref, C = destination\nconst order = $('Parse order').first().json;\nconst key = order.order_ref.trim().toLowerCase();\nlet awb = '', dest = '', found = false, nextFree = '', nextFreeRow = 0, row = 0;\nfor (const it of $input.all()) {\n  row++;\n  const r = it.json.row || [];\n  const a = String(r[0] ?? '').trim(), ref = String(r[1] ?? '').trim();\n  if (!found && ref.toLowerCase() === key) {\n    found = true;\n    awb = a;\n    dest = String(r[2] ?? '').trim();\n  }\n  // first AWB that has no order number yet (a hint for the reminder)\n  if (!nextFree && a && !ref && /\\d{3}-?\\d{8}/.test(a)) { nextFree = a; nextFreeRow = row; }\n}\n// The SLI needs both the AWB number and the destination\nlet problem = '';\nif (!found) problem = `Order ${order.order_ref} is not in stock BD (column B).`;\nelse if (!awb && !dest) problem = `Order ${order.order_ref} is in stock BD, but its AWB number (column A) and destination (column C) are empty.`;\nelse if (!awb) problem = `Order ${order.order_ref} is in stock BD, but its AWB number (column A) is empty.`;\nelse if (!dest) problem = `Order ${order.order_ref} is in stock BD with AWB ${awb}, but its destination (column C) is empty.`;\nconst hint = found\n  ? 'Fill in the empty cell(s) in that row of stock BD.xlsx, save the file and upload it below.'\n  : 'In stock BD.xlsx take the next free AWB' + (nextFree ? ` (row ${nextFreeRow}: ${nextFree})` : '') +\n    `, write ${order.order_ref} in column B and the destination airport code (e.g. LHR) in column C, save the file and upload it below.`;\nreturn [{ json: { ...order, awb_no: awb, destination: dest, stock_found: found,\n  stock_ok: !problem, stock_problem: problem, stock_hint: problem ? hint : '' } }];"
+      },
+      "id": "797643b0-4e1a-4c26-9c3b-4cf270942a04",
+      "name": "Lookup AWB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per part, so Google AI is asked about each part separately (like asking it by hand)\nconst d = $input.first().json;\nreturn d.items.map((it, i) => ({ json: { index: i, ...it,\n  prompt:\n    `Part number: ${it.pn}\\n` +\n    `Part name (Azerbaijani): ${it.name}\\n` +\n    `Aircraft: ${it.ac}, manufacturer: ${it.maker}\\n\\n` +\n    'Please advise HS code and description of goods. ' +\n    'I need the first available HS (HTS) code accepted in the USA and the description of goods for the Air Waybill ' +\n    '(US customs / ACAS, no cryptic abbreviations).\\n\\n' +\n    'Answer in exactly this format and nothing else:\\n' +\n    'HS CODE: <code>\\n' +\n    'DESCRIPTION: <description in UPPERCASE>',\n} }));"
+      },
+      "id": "2498e3df-6619-48f6-b445-9100d45274fa",
+      "name": "Split items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1210,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "HS codes"
+        },
+        "returnAll": true,
+        "filters": {},
+        "options": {}
+      },
+      "id": "8af8e6c4-bb95-4bfc-97bb-0c99b8126d9d",
+      "name": "Get HS table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// For each part: use the HS codes table if this P/N is already there (no question asked)\nconst norm = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst table = $input.all().map(i => i.json).filter(r => r && r.pn && r.hs_code);\nreturn $('Split items').all().map(i => {\n  const p = i.json;\n  const row = table.find(r => norm(r.pn) === norm(p.pn));\n  return { json: row\n    ? { ...p, hs_code: row.hs_code, description: row.description, is_new: false }\n    : { ...p, is_new: true } };\n});"
+      },
+      "id": "d8f3634a-e9a0-4776-8c0e-ec68ff82f41d",
+      "name": "HS code lookup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the extra form page: only for P/Ns that are not in the HS codes table yet\nconst norm = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst newParts = [];\nfor (const p of $input.all().map(i => i.json)) {\n  if (p.is_new && !newParts.some(n => norm(n.pn) === norm(p.pn))) newParts.push({ pn: p.pn, name: p.name, ac: p.ac, tire_count: p.tire_count, tire_pns: p.tire_pns });\n}\nconst fields = [];\nnewParts.forEach((p, i) => {\n  fields.push({ fieldType: 'html', elementName: `part_${i}`,\n    html: p.tire_count\n      ? `<p><b>${i + 1}. ALL TIRES &mdash; ${p.tire_count} pcs</b> &nbsp; (P/N: ${esc((p.tire_pns || []).join(', '))})</p>`\n      : `<p><b>${i + 1}. P/N ${esc(p.pn)}</b> &nbsp; ${esc(p.name)}${p.ac ? ' (' + esc(p.ac) + ')' : ''}</p>` });\n  fields.push({ fieldLabel: 'Description of goods', fieldName: `desc_${i}`, fieldType: 'text', requiredField: true,\n    placeholder: 'e.g. PNEUMATIC RUBBER AIRCRAFT TIRE' });\n  fields.push({ fieldLabel: 'HS code', fieldName: `hs_${i}`, fieldType: 'text', requiredField: true,\n    placeholder: 'e.g. 4011.30.0010' });\n});\nreturn [{ json: { new_count: newParts.length, newParts, formJson: JSON.stringify(fields) } }];"
+      },
+      "id": "5182f275-92e3-452f-9ffe-e11f2c994f63",
+      "name": "Build question page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "hasnew",
+              "leftValue": "={{ $json.new_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ea90dafb-a237-4736-b19f-20ea79287214",
+      "name": "Any new P/Ns?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "page",
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.formJson }}",
+        "options": {
+          "formTitle": "New part numbers",
+          "formDescription": "These part numbers are not in the HS codes table yet. Enter them once; next time they are filled in automatically.",
+          "buttonLabel": "Save and create SLI"
+        }
+      },
+      "id": "c61d7e9d-4c02-4056-b8f3-4831db2c8e9b",
+      "name": "Enter description & HS code",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        120
+      ],
+      "webhookId": "51241cb4-2c56-4657-8c30-76e7abb7df3f"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Your answers -> rows for the HS codes table (saved as confirmed, used automatically next time)\nconst answers = $input.first().json;\nconst newParts = $('Build question page').first().json.newParts;\nconst today = new Date().toISOString().slice(0, 10);\nreturn newParts.map((p, i) => ({ json: {\n  pn: p.pn,\n  description: String(answers[`desc_${i}`] ?? '').trim().toUpperCase(),\n  hs_code: String(answers[`hs_${i}`] ?? '').trim(),\n  status: 'OK', source: 'manual (form)', usitc_check: '', added: today,\n} }));"
+      },
+      "id": "02e6dd83-7afe-4982-8ca8-58e65d08153b",
+      "name": "Prepare new rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "HS codes"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {
+            "pn": "={{ $json.pn }}",
+            "hs_code": "={{ $json.hs_code }}",
+            "description": "={{ $json.description }}",
+            "status": "OK",
+            "source": "={{ $json.source }}",
+            "usitc_check": "",
+            "added": "={{ $json.added }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c9fd1ef3-ab1f-4ae7-b5e5-ec5c03d1a6a7",
+      "name": "Save to HS table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ $env.SLI_FOLDER }}/SLI_template.docx",
+        "options": {}
+      },
+      "id": "41950740-204b-474f-a00e-f6dcba275451",
+      "name": "Read SLI template",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        2860,
+        300
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fill SLI_template.docx (a .docx is a zip; word/document.xml holds the text)\nconst JSZip = require('jszip');\n// AWB + destination: from the uploaded stock BD if one was uploaded, else from the file in the folder\nlet d;\ntry { d = $('Lookup AWB (uploaded)').first().json; } catch (e) { d = $('Lookup AWB').first().json; }\n\n// HS code + description per part: from the HS codes table, or Google AI for new P/Ns\nconst normPn = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nlet entered = [];\ntry { entered = $('Prepare new rows').all().map(x => x.json); } catch (e) { /* all P/Ns were known: no question page */ }\nconst ai = $('HS code lookup').all().map(x => x.json)\n  .map(p => p.is_new ? { ...p, ...(entered.find(f => normPn(f.pn) === normPn(p.pn)) || {}) } : p);\n\nconst noBrackets = s => String(s ?? '').replace(/[()\\[\\]]/g, ' ').replace(/\\s+/g, ' ').trim();\n// Goods line as in the example form: \"DESCRIPTION - 0000.00.0000\"\nconst hsFmt = c => { const x = String(c ?? '').replace(/\\D/g, '');\n  return x.length === 10 ? `${x.slice(0,4)}.${x.slice(4,6)}.${x.slice(6)}` : x.length === 8 ? `${x.slice(0,4)}.${x.slice(4,6)}.${x.slice(6)}` : String(c ?? ''); };\nconst parts = d.items.map((it, i) => {\n  const hs = hsFmt(ai[i]?.hs_code), desc = noBrackets(ai[i]?.description) || it.name;\n  // tires: one line for all tires, with the total number of tires, e.g. \"... TIRES (36 PCS) - 4011.30.0010\"\n  const label = it.tire_count ? `${desc} (${it.tire_count} PCS)` : desc;\n  return { text: `${label} - ${hs || '(HS code missing)'}`, qty: String(it.boxes ?? '') };\n});\n\n// SLI layout: fills the template XML. Pure string function (shared by the n8n Code node and local tests).\nfunction transformSli(xml, d) {\n  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n  const rpr = ({ size = 18, bold = false, font = 'Calibri' } = {}) =>\n    `<w:rPr><w:rFonts w:ascii=\"${font}\" w:hAnsi=\"${font}\" w:cs=\"${font}\"/>${bold ? '<w:b/><w:bCs/>' : ''}` +\n    `<w:sz w:val=\"${size}\"/><w:szCs w:val=\"${size}\"/></w:rPr>`;\n  // one or more lines of text as runs with the given formatting\n  const runs = (text, fmt) => String(text ?? '').split('\\n')\n    .map((l, i) => `<w:r>${rpr(typeof fmt === 'function' ? fmt(i) : fmt)}${i ? '<w:br/>' : ''}<w:t xml:space=\"preserve\">${esc(l)}</w:t></w:r>`).join('');\n\n  // the run holding a placeholder -> formatted runs\n  function put(ph, text, fmt) {\n    const re = new RegExp(`<w:r>(?:<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)?<w:t(?: [^>]*)?>\\\\{\\\\{${ph}\\\\}\\\\}</w:t></w:r>`);\n    if (!re.test(xml)) throw new Error(`placeholder {{${ph}}} not found in template`);\n    xml = xml.replace(re, runs(text, fmt));\n  }\n  // bounds of the table cell / paragraph around a position\n  const cellAround = i => [xml.lastIndexOf('<w:tc>', i), xml.indexOf('</w:tc>', i) + 7];\n  const paraAround = i => [Math.max(xml.lastIndexOf('<w:p>', i), xml.lastIndexOf('<w:p ', i)), xml.indexOf('</w:p>', i) + 6];\n\n  // 0) Dangerous goods: \"DG\" in capital letters in the top right corner of the form.\n  //    The grey \"Yükgöndərən:\" bar is split into two grey cells; DG sits right-aligned in the last one\n  //    (no tab stops: Pages wraps those onto a hidden second line).\n  if (d.dg) {\n    const i = xml.indexOf('<w:t>Yükgöndərən:</w:t>');\n    if (i < 0) throw new Error('DG: \"Yükgöndərən:\" bar not found in template');\n    const a = xml.lastIndexOf('<w:tc>', i), b = xml.indexOf('</w:tc>', i) + 7;\n    const span = '<w:tcW w:w=\"11307\" w:type=\"dxa\"/><w:gridSpan w:val=\"13\"/>';\n    let left = xml.slice(a, b);\n    if (!left.includes(span)) throw new Error('DG: unexpected layout of the top bar');\n    left = left.replace(span, '<w:tcW w:w=\"9572\" w:type=\"dxa\"/><w:gridSpan w:val=\"12\"/>')\n               .replace('</w:tcBorders>', '<w:right w:val=\"nil\"/></w:tcBorders>');\n    const right = '<w:tc><w:tcPr><w:tcW w:w=\"1735\" w:type=\"dxa\"/><w:tcBorders>' +\n      '<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:left w:val=\"nil\"/></w:tcBorders>' +\n      '<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"BFBFBF\"/><w:vAlign w:val=\"center\"/></w:tcPr>' +\n      '<w:p><w:pPr><w:jc w:val=\"right\"/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>' +\n      runs('DG', { size: 20, bold: true, font: 'Arial' }) + '</w:p></w:tc>';\n    xml = xml.slice(0, a) + left + right + xml.slice(b);\n    // row tall enough for the 10 pt DG (it was a 190-twip row for 8 pt text)\n    const rowStart = xml.lastIndexOf('<w:tr ', a);\n    const prEnd = xml.indexOf('</w:trPr>', rowStart);\n    xml = xml.slice(0, rowStart) +\n      xml.slice(rowStart, prEnd).replace(/<w:trHeight w:val=\"\\d+\"(?: w:hRule=\"\\w+\")?\\/>/, '<w:trHeight w:val=\"260\" w:hRule=\"atLeast\"/>') +\n      xml.slice(prEnd);\n  }\n\n  // 1) Consignee cell: drop the ~15 empty paragraphs under the address (they pushed the form onto page 2)\n  {\n    const [a, b] = cellAround(xml.indexOf('{{CONSIGNEE_HANDLING_BLOCK}}'));\n    const cell = xml.slice(a, b).replace(/<w:p[ >](?:(?!<\\/w:p>).)*<\\/w:p>/gs, p => (/<w:t[ >]/.test(p) ? p : ''));\n    xml = xml.slice(0, a) + cell + xml.slice(b);\n  }\n\n  // 2) \"Matching photo on ID\" row: ID number on the right side, no padding spaces; row not taller than needed\n  {\n    const i = xml.indexOf('{{DELIVERING_ID}}');\n    // this row had a fixed minimum height of 1850 twips (~3.3 cm): make it compact\n    const rowStart = xml.lastIndexOf('<w:tr ', i);\n    const prEnd = xml.indexOf('</w:trPr>', rowStart);\n    xml = xml.slice(0, rowStart) +\n      xml.slice(rowStart, prEnd).replace(/<w:trHeight w:val=\"\\d+\"\\/>/, '<w:trHeight w:val=\"600\"/>') + xml.slice(prEnd);\n    const j = xml.indexOf('{{DELIVERING_ID}}');\n    const [a, b] = paraAround(j);\n    xml = xml.slice(0, a) +\n      `<w:p><w:pPr><w:jc w:val=\"right\"/><w:spacing w:after=\"0\"/></w:pPr>${runs(d.emp_id, { size: 28, bold: true })}</w:p>` +\n      xml.slice(b);\n  }\n\n  // 2b) \"Delivering Person\" row: no name printed; its empty 16pt line made smaller\n  {\n    const i = xml.indexOf('printed as on ID</w:t>');\n    const pStart = xml.indexOf('<w:p ', i), pEnd = xml.indexOf('</w:p>', pStart);\n    if (pStart > 0 && pEnd > 0 && !/<w:t[ >]/.test(xml.slice(pStart, pEnd)))\n      xml = xml.slice(0, pStart) + xml.slice(pStart, pEnd).replace(/<w:sz w:val=\"32\"\\/><w:szCs w:val=\"32\"\\/>/, '<w:sz w:val=\"16\"/><w:szCs w:val=\"16\"/>') + xml.slice(pEnd);\n    // and the row itself a bit lower (555 -> 420 twips)\n    const rowStart = xml.lastIndexOf('<w:tr ', i);\n    const prEnd = xml.indexOf('</w:trPr>', rowStart);\n    xml = xml.slice(0, rowStart) + xml.slice(rowStart, prEnd).replace(/<w:trHeight w:val=\"555\"\\/>/, '<w:trHeight w:val=\"420\"/>') + xml.slice(prEnd);\n  }\n\n  // 3) Placeholders with their formatting\n  // company name bold (Aptos Narrow 11 pt) as in the example form; address lines smaller\n  put('SHIPPER_BLOCK', d.shipper, i => i ? { size: 18 } : { size: 22, bold: true, font: 'Aptos Narrow' });\n  put('CONSIGNEE_HANDLING_BLOCK', d.consignee, i => i ? { size: d.consigneeSize || 18, font: 'Aptos Narrow' } : { size: 22, bold: true, font: 'Aptos Narrow' });\n  put('SHIPPER_SIGNATURE', d.emp_name, { size: 24, bold: true });\n  put('AWB_NO', d.awb_no, { size: 36, bold: true });\n  put('DESTINATION', d.destination, { size: 36, bold: true });\n  // Goods: one table row per part (the template has 5 goods rows); quantity goes in the QUANTITY column\n  {\n    const parts = d.parts || [];\n    const row0 = xml.lastIndexOf('<w:tr ', xml.indexOf('{{COMMODITY_HS}}'));\n    xml = xml.replace(/<w:r>(?:<w:rPr>(?:(?!<\\/w:rPr>).)*<\\/w:rPr>)?<w:t(?: [^>]*)?>\\{\\{COMMODITY_HS\\}\\}<\\/w:t><\\/w:r>/, '');\n    const rows = [];\n    let pos = row0;\n    for (let k = 0; k < 5 && pos >= 0; k++) {\n      const end = xml.indexOf('</w:tr>', pos) + 7;\n      rows.push([pos, end]);\n      const next = xml.indexOf('<w:tr ', end), tblEnd = xml.indexOf('</w:tbl>', end);\n      pos = next >= 0 && next < tblEnd ? next : -1;\n    }\n    // work from the last row up so earlier positions stay valid\n    for (let k = rows.length - 1; k >= 0; k--) {\n      const group = k === rows.length - 1 ? parts.slice(k) : parts.slice(k, k + 1);\n      if (!group.length) continue;\n      const [a, b] = rows[k];\n      let row = xml.slice(a, b);\n      const cellStarts = [...row.matchAll(/<w:tc>/g)].map(m => m.index);\n      const fillCell = (ci, text, fmt) => {\n        if (ci >= cellStarts.length) return;\n        const pEnd = row.indexOf('</w:p>', cellStarts[ci]);\n        row = row.slice(0, pEnd) + runs(text, fmt) + row.slice(pEnd);\n      };\n      // cell 2 = quantity, cell 1 = description (fill right-to-left so indexes stay valid)\n      if (group.some(g => g.qty)) fillCell(2, group.map(g => g.qty || '').join('\\n'), { size: 20 });\n      fillCell(1, group.map(g => g.text).join('\\n'), { size: 20 });\n      // row tall enough for the wrapped text (Pages does not grow small fixed rows): ~30 characters per line\n      const lines = group.reduce((n, g) => n + Math.max(1, Math.ceil(String(g.text).length / 30)), 0);\n      row = row.replace(/<w:trHeight w:val=\"\\d+\"(?: w:hRule=\"\\w+\")?\\/>/, `<w:trHeight w:val=\"${lines * 270 + 40}\" w:hRule=\"atLeast\"/>`);\n      xml = xml.slice(0, a) + row + xml.slice(b);\n    }\n  }\n\n  // 4) Shipper's Ref No.: the order (request) number, e.g. DEMO/ACME/001, on the same line as the label's end\n  {\n    const i = xml.indexOf('<w:t>SIRA №-Sİ</w:t>');\n    if (i >= 0 && d.order_ref) {\n      const end = xml.indexOf('</w:p>', i);\n      xml = xml.slice(0, end) + `<w:r>${rpr({ size: 22, bold: true, font: 'Aptos Narrow' })}<w:t xml:space=\"preserve\">   ${esc(d.order_ref)}</w:t></w:r>` + xml.slice(end);\n    }\n  }\n\n  // 4b) One empty line between the consignee address and the \"Yükün tərkibində ...\" statement (as in the example form)\n  {\n    const i = xml.indexOf('kustar');\n    const pStart = Math.max(xml.lastIndexOf('<w:p>', i), xml.lastIndexOf('<w:p ', i));\n    const prS = xml.indexOf('<w:pPr>', pStart);\n    if (pStart >= 0 && prS > pStart && prS < i)\n      xml = xml.slice(0, prS + 7) + '<w:spacing w:before=\"240\"/>' + xml.slice(prS + 7);\n  }\n\n  // 5) The empty paragraph after the table (Word requires one) made tiny so it can't start a 2nd page\n  {\n    const t = xml.lastIndexOf('</w:tbl>');\n    const s2 = xml.indexOf('<w:sectPr', t);\n    const tail = xml.slice(t + 8, s2).replace(/<w:p[ >](?:(?!<\\/w:p>).)*<\\/w:p>/gs, p => /<w:t[ >]/.test(p) ? p :\n      '<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr><w:sz w:val=\"2\"/></w:rPr></w:pPr></w:p>');\n    xml = xml.slice(0, t + 8) + tail + xml.slice(s2);\n  }\n\n  const leftover = xml.match(/\\{\\{[A-Z_]+\\}\\}/g) || [];\n  return { xml, leftover };\n}\n\nconst zip = await JSZip.loadAsync(await this.helpers.getBinaryDataBuffer(0, 'data'));\nconst { xml, leftover } = transformSli(await zip.file('word/document.xml').async('string'), {\n  shipper: d.shipper.join('\\n'), consignee: d.consignee.join('\\n'),\n  emp_id: d.emp_id, emp_name: d.emp_name, awb_no: d.awb_no, destination: d.destination,\n  order_ref: d.order_ref, parts, dg: !!d.dg,\n});\nzip.file('word/document.xml', xml);\nconst out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });\nconst fileName = `SLI_${d.order_ref.replace(/[^\\w-]+/g, '_')}.docx`;\n\nreturn [{\n  json: { order_ref: d.order_ref, file_name: fileName, awb_no: d.awb_no, destination: d.destination,\n          parts, dg: !!d.dg, stock_found: d.stock_found, new_parts: entered.map(a => a.pn), unfilled: leftover },\n  binary: { data: await this.helpers.prepareBinaryData(out, fileName,\n    'application/vnd.openxmlformats-officedocument.wordprocessingml.document') },\n}];"
+      },
+      "id": "8ebd7d66-c0f0-476a-9c0a-80f5d904acee",
+      "name": "Fill SLI",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.SLI_FOLDER }}/output/{{ $json.file_name }}",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "134386dc-509a-48bc-8d70-2f4b565df77d",
+      "name": "Save to folder",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        3300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "completionTitle": "SLI ready",
+        "completionMessage": "Your SLI file is downloading.",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "328338fc-d063-48a7-a1a3-18dab5066e96",
+      "name": "Download SLI",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        3520,
+        300
+      ],
+      "webhookId": "a780dd4d-ddd8-48b7-8a40-f5df8cdeb655"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "stockok",
+              "leftValue": "={{ $json.stock_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3a6ef1c9-3b30-4c34-bd64-51ae74ddac4f",
+      "name": "AWB in stock BD?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1210,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "page",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Updated stock BD",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".xlsx",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "formTitle": "Stock BD is not updated",
+          "formDescription": "={{ $json.stock_problem }} {{ $json.stock_hint }}",
+          "buttonLabel": "Upload and create SLI"
+        }
+      },
+      "id": "b34b6fc0-e877-4c99-9084-f346d3a271c2",
+      "name": "Upload stock BD",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        1430,
+        560
+      ],
+      "webhookId": "d91c838b-8b50-4ff6-b2e0-83a61fccf8da"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The uploaded stock BD -> binary \"data\" (it replaces stock BD.xlsx in the SLI folder)\nconst up = $input.first().binary || {};\nconst key = Object.keys(up)[0];\nif (!key) throw new Error('No stock BD file was uploaded');\nreturn [{ json: { uploaded_name: up[key].fileName || '' }, binary: { data: up[key] } }];"
+      },
+      "id": "85db38e7-0386-405f-8db2-39b39bbeecca",
+      "name": "Uploaded stock BD",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.SLI_FOLDER }}/stock BD.xlsx",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "cf819dbe-662d-42a1-ace3-859349c1a395",
+      "name": "Save new stock BD",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        2090,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {
+          "headerRow": false,
+          "includeEmptyCells": true
+        }
+      },
+      "id": "caa0e301-dd79-406e-ba6d-aee2c162bb59",
+      "name": "Extract new stock BD",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        2310,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find the order number in stock BD (the uploaded file): column A = AWB, B = order ref, C = destination\nconst order = $('Parse order').first().json;\nconst key = order.order_ref.trim().toLowerCase();\nlet awb = '', dest = '', found = false, nextFree = '', nextFreeRow = 0, row = 0;\nfor (const it of $input.all()) {\n  row++;\n  const r = it.json.row || [];\n  const a = String(r[0] ?? '').trim(), ref = String(r[1] ?? '').trim();\n  if (!found && ref.toLowerCase() === key) {\n    found = true;\n    awb = a;\n    dest = String(r[2] ?? '').trim();\n  }\n  // first AWB that has no order number yet (a hint for the reminder)\n  if (!nextFree && a && !ref && /\\d{3}-?\\d{8}/.test(a)) { nextFree = a; nextFreeRow = row; }\n}\n// The SLI needs both the AWB number and the destination\nlet problem = '';\nif (!found) problem = `Order ${order.order_ref} is not in stock BD (column B).`;\nelse if (!awb && !dest) problem = `Order ${order.order_ref} is in stock BD, but its AWB number (column A) and destination (column C) are empty.`;\nelse if (!awb) problem = `Order ${order.order_ref} is in stock BD, but its AWB number (column A) is empty.`;\nelse if (!dest) problem = `Order ${order.order_ref} is in stock BD with AWB ${awb}, but its destination (column C) is empty.`;\nconst hint = found\n  ? 'Fill in the empty cell(s) in that row of stock BD.xlsx, save it and submit the order again.'\n  : 'In stock BD.xlsx take the next free AWB' + (nextFree ? ` (row ${nextFreeRow}: ${nextFree})` : '') +\n    `, write ${order.order_ref} in column B and the destination airport code (e.g. LHR) in column C, save the file and submit the order again.`;\nreturn [{ json: { ...order, awb_no: awb, destination: dest, stock_found: found,\n  stock_ok: !problem, stock_problem: problem, stock_hint: problem ? hint : '' } }];"
+      },
+      "id": "8218a560-3785-4339-ba29-968b6a38523d",
+      "name": "Lookup AWB (uploaded)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2530,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "be46b4f6-42cf-493f-bc0b-4fa2f90f035f",
+              "leftValue": "={{ $json.stock_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b5134f7b-0912-461a-b0cb-9d65bca5ced8",
+      "name": "Found in uploaded file?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2750,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "Still not in stock BD: SLI not created",
+        "completionMessage": "={{ $json.stock_problem }} The uploaded file was saved as stock BD.xlsx. {{ $json.stock_hint }}",
+        "options": {}
+      },
+      "id": "a3a844e1-44da-45d8-892e-290ba92e0d80",
+      "name": "Still missing",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "position": [
+        2970,
+        720
+      ],
+      "webhookId": "7edcb314-9898-4ba8-ba41-2ef2da299ed3"
+    }
+  ],
+  "connections": {
+    "SLI Form": {
+      "main": [
+        [
+          {
+            "node": "Read order sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read order sheet": {
+      "main": [
+        [
+          {
+            "node": "Parse order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse order": {
+      "main": [
+        [
+          {
+            "node": "Read stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read stock BD": {
+      "main": [
+        [
+          {
+            "node": "Extract stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract stock BD": {
+      "main": [
+        [
+          {
+            "node": "Lookup AWB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup AWB": {
+      "main": [
+        [
+          {
+            "node": "AWB in stock BD?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split items": {
+      "main": [
+        [
+          {
+            "node": "Get HS table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get HS table": {
+      "main": [
+        [
+          {
+            "node": "HS code lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HS code lookup": {
+      "main": [
+        [
+          {
+            "node": "Build question page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build question page": {
+      "main": [
+        [
+          {
+            "node": "Any new P/Ns?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any new P/Ns?": {
+      "main": [
+        [
+          {
+            "node": "Enter description & HS code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read SLI template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enter description & HS code": {
+      "main": [
+        [
+          {
+            "node": "Prepare new rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare new rows": {
+      "main": [
+        [
+          {
+            "node": "Save to HS table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to HS table": {
+      "main": [
+        [
+          {
+            "node": "Read SLI template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read SLI template": {
+      "main": [
+        [
+          {
+            "node": "Fill SLI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill SLI": {
+      "main": [
+        [
+          {
+            "node": "Save to folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to folder": {
+      "main": [
+        [
+          {
+            "node": "Download SLI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AWB in stock BD?": {
+      "main": [
+        [
+          {
+            "node": "Split items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload stock BD": {
+      "main": [
+        [
+          {
+            "node": "Uploaded stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Uploaded stock BD": {
+      "main": [
+        [
+          {
+            "node": "Save new stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save new stock BD": {
+      "main": [
+        [
+          {
+            "node": "Extract new stock BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract new stock BD": {
+      "main": [
+        [
+          {
+            "node": "Lookup AWB (uploaded)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup AWB (uploaded)": {
+      "main": [
+        [
+          {
+            "node": "Found in uploaded file?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Found in uploaded file?": {
+      "main": [
+        [
+          {
+            "node": "Split items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Still missing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "SLIgenLocal00001"
+}

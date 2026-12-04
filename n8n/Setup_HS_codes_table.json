@@ -1,0 +1,239 @@
+{
+  "id": "SLIsetupHStbl001",
+  "name": "Setup: load HS codes (safe to run again)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "244f1908-4ad3-4481-aff7-33690313d5b1",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "HS codes",
+        "columns": {
+          "column": [
+            {
+              "name": "pn",
+              "type": "string"
+            },
+            {
+              "name": "hs_code",
+              "type": "string"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "source",
+              "type": "string"
+            },
+            {
+              "name": "usitc_check",
+              "type": "string"
+            },
+            {
+              "name": "added",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "1299c3b2-d36d-4600-8f44-3889afeafa8b",
+      "name": "Create table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "={{ $env.SLI_FOLDER }}/n8n/hs_codes.csv",
+        "options": {}
+      },
+      "id": "e34e059d-47bb-4e80-886b-68613a8bd8ce",
+      "name": "Read hs_codes.csv",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "options": {}
+      },
+      "id": "3d38cc0c-bfc4-4238-bd62-2cdf8c0722fd",
+      "name": "Extract rows",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "HS codes"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {
+            "pn": "={{ $json.pn ?? \"\" }}",
+            "hs_code": "={{ $json.hs_code ?? \"\" }}",
+            "description": "={{ $json.description ?? \"\" }}",
+            "status": "={{ $json.status ?? \"\" }}",
+            "source": "={{ $json.source ?? \"\" }}",
+            "usitc_check": "={{ $json.usitc_check ?? \"\" }}",
+            "added": "={{ $json.added ?? \"\" }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "1945f5e9-4523-469a-8931-b91fde4f2ec4",
+      "name": "Add rows to HS codes",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "HS codes"
+        },
+        "returnAll": true,
+        "filters": {},
+        "options": {}
+      },
+      "id": "813a06d3-8bc7-4ec0-acf7-008420213e31",
+      "name": "Rows already in table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep only the part numbers that are not in the HS codes table yet (so running this again adds nothing twice)\nconst norm = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst have = new Set($input.all().map(i => norm(i.json.pn)).filter(Boolean));\nconst out = [];\nfor (const r of $('Extract rows').all().map(i => i.json)) {\n  const k = norm(r.pn);\n  if (k && !have.has(k)) { have.add(k); out.push({ json: r }); }\n}\nreturn out;"
+      },
+      "id": "bdfe1304-723d-4bef-8c0d-bc2d6aecfa6d",
+      "name": "Only new P/Ns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Create table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create table": {
+      "main": [
+        [
+          {
+            "node": "Read hs_codes.csv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read hs_codes.csv": {
+      "main": [
+        [
+          {
+            "node": "Extract rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract rows": {
+      "main": [
+        [
+          {
+            "node": "Rows already in table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows already in table": {
+      "main": [
+        [
+          {
+            "node": "Only new P/Ns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only new P/Ns": {
+      "main": [
+        [
+          {
+            "node": "Add rows to HS codes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

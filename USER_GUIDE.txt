@@ -1,0 +1,33 @@
+SLI GENERATOR - HOW TO USE
+==========================
+
+Makes the SLI (.docx) from an order file, with n8n running on your
+own computer (free). Works on Mac and on Windows 10/11.
+
+DAILY USE
+  Mac:      double-click  start_n8n.command
+  Windows:  double-click  start_n8n.bat
+  Then open  http://localhost:5678/form/sli  , upload the order file,
+  pick the employee and Dangerous goods, Submit. The SLI downloads
+  and a copy is saved in the  output  folder.
+  Keep the Terminal / black window open while you work.
+
+NEW PART NUMBERS
+  The form asks once for "Description of goods" and "HS code".
+  They are saved in the n8n Data table "HS codes" and filled in
+  automatically next time. Edit them in n8n: Overview > Data tables.
+
+WHAT IS IN THIS FOLDER (do not rename these)
+  SLI_template.docx      the SLI form that is filled in
+  stock BD.xlsx          AWB number + destination per order number
+  output\                finished SLI files
+  start_n8n.command      start n8n on Mac
+  start_n8n.bat          start n8n on Windows
+  n8n\SLI_Generator_workflow.json   the workflow (same for Mac and Windows)
+  n8n\Setup_HS_codes_table.json     loads hs_codes.csv into a new n8n
+  n8n\hs_codes.csv                  copy of your HS codes
+  n8n\export_hs_codes.command       Mac: refresh hs_codes.csv
+  windows\install_n8n.bat           Windows: install n8n (first time)
+  windows\WINDOWS_SETUP.txt         Windows: step-by-step setup
+
+NEW WINDOWS COMPUTER: follow windows\WINDOWS_SETUP.txt
