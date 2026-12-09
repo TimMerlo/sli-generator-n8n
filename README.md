@@ -63,8 +63,9 @@ Setup:
 
 ## Results
 
-- Time per SLI: [from about X minutes by hand to under 1 minute. Add your real numbers.]
-- Volume: [about N SLIs per week. Add your real number.]
+- Time per SLI: from about **5 minutes** by hand to **10 seconds – 1 minute** with the generator.
+- Volume: about **1,000 SLIs a year** (roughly 20 a week).
+- Time saved: about **65–80 hours a year**, close to two working weeks.
 - No cloud cost, no per-run fees, and the HS code table makes repeat shipments almost fully automatic.
 
 ## What I would add next
