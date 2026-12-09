@@ -72,3 +72,7 @@ Setup:
 - Validation of HS codes against the official US tariff database, with a warning for unconfirmed codes.
 - A weekly report of shipments and new part numbers.
 - Automatic email of the SLI to the consignee's forwarder after approval.
+
+---
+
+Developed by **Teymur Adigozalov** · [GitHub profile](https://github.com/TimMerlo)
