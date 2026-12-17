@@ -4,6 +4,13 @@ A self-hosted n8n workflow that turns an order spreadsheet into a finished Shipp
 
 ![Sample SLI](docs/sample_SLI_preview.png)
 
+## Demo video (1:25)
+
+https://github.com/user-attachments/assets/d62fa31c-464e-49b1-a1a1-54180b1e28de
+
+An order spreadsheet goes in, and a ready Shipper's Letter of Instruction (.docx) comes out.
+Automation developed by Teymur Adigozalov. Fake data, AI voice.
+
 ## The problem
 
 In an airline's cargo and parts shipping team, every outbound shipment needs an SLI. For each shipment, an employee had to:
