@@ -6,7 +6,7 @@ A self-hosted n8n workflow that turns an order spreadsheet into a finished Shipp
 
 ## Demo video (1:25)
 
-https://github.com/user-attachments/assets/d62fa31c-464e-49b1-a1a1-54180b1e28de
+https://github.com/user-attachments/assets/0527f93d-3fa9-408c-94cf-b566f66f7427
 
 An order spreadsheet goes in, and a ready Shipper's Letter of Instruction (.docx) comes out.
 Automation developed by Teymur Adigozalov. Fake data, AI voice.
